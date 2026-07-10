@@ -4,7 +4,7 @@ Dispatch is a distributed task runner written in Go. The project starts as a sin
 
 ## Current Status
 
-Stage 1 — Single Machine (In Progress)
+Stage 2 — In-Process Coordinator + Worker (Implemented)
 
 Implemented:
 - Parallel task execution
@@ -13,6 +13,8 @@ Implemented:
 - Task cancellation
 - Real-time stdout/stderr streaming
 - File-based task input
+- In-process Coordinator scheduling
+- In-process Worker execution
 - Automated tests
 
 ## Usage
@@ -49,17 +51,22 @@ Topics:
 - Process execution
 - Testing
 
-### Stage 2 — Distributed Execution
+### Stage 2 — In-Process Coordinator + Worker
 
-Transform Dispatch into a distributed system with multiple processes communicating over the network.
+Separate scheduling from execution while still running on one machine in one process.
 
 Topics:
-- Coordinator and workers
+- Coordinator-owned task scheduling
+- Worker-owned command execution
+- Backward-compatible CLI behavior
+- Context cancellation across scheduler and workers
+- Testable boundaries for future transport work
+
+Deferred:
 - TCP communication
-- Heartbeats
-- Retries
+- Heartbeats and health checks
+- Retries and reassignment
 - Streaming logs
-- Load balancing
 
 ### Stage 3 — Production Systems
 
