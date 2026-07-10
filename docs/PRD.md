@@ -1,6 +1,6 @@
 # Dispatch — Product Requirements Document
 
-**Status:**  — v0.1
+**Status:**  — v0.2
 **Owner:** stevenstank
 
 ---
