@@ -4,7 +4,7 @@ Dispatch is a distributed task runner written in Go. The project starts as a sin
 
 ## Current Status
 
-Stage 2 — In-Process Coordinator + Worker (Implemented)
+Stage 3 — TCP Distributed Execution (Implemented)
 
 Implemented:
 - Parallel task execution
@@ -15,6 +15,10 @@ Implemented:
 - File-based task input
 - In-process Coordinator scheduling
 - In-process Worker execution
+- TCP Coordinator server
+- Standalone Worker process
+- Worker registration
+- Remote task execution
 - Automated tests
 
 ## Usage
@@ -35,6 +39,28 @@ Example failure:
 
 ```sh
 ./dispatch run "echo Start" "false"
+```
+
+Run with remote workers:
+
+```sh
+go run ./cmd/dispatch coordinator -listen 127.0.0.1:9000
+go run ./cmd/dispatch worker -coordinator 127.0.0.1:9000 -id 1
+go run ./cmd/dispatch run -coordinator 127.0.0.1:9000 \
+"echo hello" \
+"echo world"
+
+go run ./cmd/dispatch run -coordinator 127.0.0.1:9000 \
+"echo task 1" \
+"echo task 2" \
+"echo task 3" \
+"echo task 4" \
+"echo task 5" \
+"echo task 6" \
+"echo task 7" \
+"echo task 8" \
+"echo task 9" \
+"echo task 10"
 ```
 
 ## Project Stages
@@ -68,17 +94,25 @@ Deferred:
 - Retries and reassignment
 - Streaming logs
 
-### Stage 3 — Production Systems
+### Stage 3 — TCP Distributed Execution
 
-Introduce reliability and operational concerns found in production distributed systems.
+Replace in-process workers with standalone workers connected over TCP.
 
 Topics:
-- Fault tolerance
-- Failure detection
-- Recovery
-- Scheduling
-- Observability
-- Scalability
+- TCP communication
+- Worker registration
+- Task serialization
+- Remote command execution
+- Streaming stdout/stderr
+- Result summaries
+
+Deferred:
+- Heartbeats and failure detection
+- Retries and reassignment
+- Load balancing
+- Persistent storage
+- Authentication and TLS
+- Metrics and observability
 
 ## Testing
 

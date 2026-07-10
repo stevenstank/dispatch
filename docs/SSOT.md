@@ -13,8 +13,8 @@ Precise vocabulary matters — use these terms consistently in code, comments, a
 
 - **Task** — a single unit of work (one shell command) submitted by the user
 - **Job** — (reserved for later) a group of related tasks submitted together, e.g. a batch file. Not yet implemented in Milestone 1 — a Milestone 1 batch is just "a list of tasks," not formally a Job entity yet.
-- **Worker** — the component that executes one task at a time. In Stage 2 it is an in-process Go object; later it may become a separate process or machine.
-- **Coordinator** — the component that accepts task submissions and assigns them to workers. In Stage 2 it is an in-process scheduler; networking is deliberately deferred.
+- **Worker** — the component that executes one task at a time. In Stage 3 it can run as a standalone process connected to a Coordinator over TCP.
+- **Coordinator** — the component that accepts task submissions and assigns them to workers. In Stage 3 it can run as a TCP server that accepts worker registrations and client task submissions.
 - **Task state** — one of: `pending`, `running`, `succeeded`, `failed`, `cancelled` (finalize exact set in Milestone 1 implementation)
 
 ## 2. Architecture Decisions Log
@@ -44,6 +44,13 @@ Record decisions as they're made, with the reasoning — not just the conclusion
 - **Alternatives considered:** Keep the Stage 1 runner as the primary abstraction; introduce networked client/server immediately; split into in-process Coordinator and Worker first.
 - **Reasoning:** The in-process split gives Stage 3 and later stages a stable architectural boundary without introducing distributed-system mechanics early. It preserves Stage 1 CLI behavior, keeps tests deterministic, and allows future transport/protocol work to wrap an existing domain boundary instead of discovering one during networking.
 
+### ADR-003: TCP distributed execution for Stage 3
+- **Decision:** Stage 3 uses raw TCP with newline-delimited JSON messages for Coordinator, Worker, and CLI client communication.
+- **Date:** 2026-07-10
+- **Context:** Dispatch needs its first real distributed execution path while preserving the Stage 2 Coordinator/Worker boundary. The project goal favors owning protocol design before considering higher-level RPC frameworks.
+- **Alternatives considered:** Keep all execution in-process; use gRPC immediately; use raw TCP with a small typed message envelope.
+- **Reasoning:** Raw TCP plus JSON keeps the implementation transparent, standard-library-only, easy to test, and sufficient for registration, task submission, task execution, output streaming, and final results. Heartbeats, retries, failure detection, TLS, authentication, metrics, and scheduling optimization are explicitly deferred.
+
 ## 3. Tech Stack (confirmed so far)
 
 - **Language:** Go 1.26.1
@@ -55,7 +62,7 @@ Record decisions as they're made, with the reasoning — not just the conclusion
 These should be decided early and applied consistently. Fill in as established:
 
 - **Error handling:** wrap contextual errors with `fmt.Errorf("...: %w", err)` and expose sentinel errors only for CLI-level outcomes callers need to map to exit codes.
-- **Concurrency patterns:** Stage 2 uses a Coordinator-owned scheduling loop with one goroutine per in-process Worker. Tasks flow through a work channel, results flow through a buffered result channel sized to the task count, and queued tasks are marked `cancelled` if the parent context is cancelled before assignment.
+- **Concurrency patterns:** Stage 3 keeps Coordinator-owned scheduling with one goroutine per available Worker. A Worker may be in-process or remote behind the same `Execute(context.Context, task.Task)` boundary. TCP writes that can be shared by multiple goroutines must be serialized with a mutex.
 - **Logging:** (structured vs plain, and library choice, once Milestone 6 is reached — or earlier if you want logging discipline from day one)
 - **Testing:** Dispatch uses TDD. For each new behavior: write a failing test, run it and verify the expected failure, implement the minimum production code, refactor with tests green, then repeat. Every milestone must pass `go test ./...`, `go test -race ./...`, and `go vet ./...` before it is considered complete. Prefer deterministic standard-library tests with no network, clock, or filesystem dependence unless that dependency is the behavior under test. Use temporary directories, injected readers/writers, context cancellation, and helper subprocesses to keep tests isolated.
 - **CLI conventions:** subcommand-first CLI. Milestone 1 uses `dispatch run [flags] <command>...`; flags are lowercase words (`-parallel`, `-timeout`, `-file`). Exit code `0` means all tasks succeeded, `1` means at least one task failed, `2` means CLI/input error, and `130` means cancellation.
@@ -83,3 +90,8 @@ As each milestone finishes, add a short entry here summarizing what was actually
 - **Status:** Implemented
 - **Key decisions:** `internal/coordinator` owns task scheduling and cancellation of queued work. `internal/worker` owns shell command execution, output attribution, exit-code capture, and per-task timeout handling. `internal/runner` remains as a compatibility facade so existing Stage 1 tests and CLI behavior continue to work while the project moves toward explicit Coordinator/Worker terminology.
 - **Deviations from plan:** Stage 2 remains single-process and single-machine. No TCP, custom protocol framing, heartbeats, retries, persistence, separate worker process, or distributed execution was added.
+
+### Stage 3 — TCP distributed execution
+- **Status:** Implemented
+- **Key decisions:** `internal/protocol` defines newline-delimited JSON envelopes. `internal/remote` provides a TCP Coordinator server, a Worker client that registers with the Coordinator, and a CLI client that submits tasks. `dispatch coordinator` starts the TCP Coordinator, `dispatch worker` starts a standalone Worker process, and `dispatch run -coordinator <addr>` submits tasks remotely. Local `dispatch run` remains backward compatible.
+- **Deviations from plan:** None within scope. Stage 3 intentionally does not include heartbeats, worker failure detection, retries, load balancing, persistent storage, authentication, TLS, fault tolerance, metrics, or observability.

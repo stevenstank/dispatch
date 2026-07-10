@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/stevenstank/dispatch/internal/remote"
 	"github.com/stevenstank/dispatch/internal/runner"
 	"github.com/stevenstank/dispatch/internal/task"
 )
@@ -22,8 +24,12 @@ const usage = `Dispatch runs shell tasks concurrently on this machine.
 
 Usage:
   dispatch run [flags] <command>...
+  dispatch coordinator [flags]
+  dispatch worker [flags]
 
 Flags:
+  -coordinator string
+        coordinator TCP address for remote execution
   -file string
         read newline-delimited shell commands from a file ("-" for stdin)
   -parallel int
@@ -34,6 +40,9 @@ Flags:
 Examples:
   dispatch run -parallel 2 "echo one" "sleep 1 && echo two"
   dispatch run -parallel 4 -file tasks.txt
+  dispatch coordinator -listen 127.0.0.1:9000
+  dispatch worker -coordinator 127.0.0.1:9000 -id 1
+  dispatch run -coordinator 127.0.0.1:9000 "echo remote"
 `
 
 func main() {
@@ -52,6 +61,10 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 	switch args[0] {
 	case "run":
 		return runTasks(args[1:], os.Stdin, stdout)
+	case "coordinator":
+		return runCoordinator(args[1:], stdout)
+	case "worker":
+		return runWorker(args[1:], stdout)
 	default:
 		return fmt.Errorf("unknown command %q\n\n%s", args[0], usage)
 	}
@@ -64,6 +77,7 @@ func runTasks(args []string, input io.Reader, output io.Writer) error {
 	parallelism := fs.Int("parallel", runtime.NumCPU(), "number of tasks to run at once")
 	taskFile := fs.String("file", "", "read newline-delimited shell commands from a file")
 	timeout := fs.Duration("timeout", 0, "per-task timeout")
+	coordinatorAddr := fs.String("coordinator", "", "coordinator TCP address for remote execution")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n\n%s", err, usage)
@@ -88,11 +102,24 @@ func runTasks(args []string, input io.Reader, output io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	results := runner.Run(ctx, tasks, runner.Config{
-		Parallelism: *parallelism,
-		Timeout:     *timeout,
-		Output:      output,
-	})
+	var results []task.Result
+	if *coordinatorAddr != "" {
+		client := remote.NewClient(*coordinatorAddr)
+		results, err = client.Submit(ctx, remote.SubmitRequest{
+			Tasks:   tasks,
+			Timeout: *timeout,
+			Output:  output,
+		})
+		if err != nil {
+			return err
+		}
+	} else {
+		results = runner.Run(ctx, tasks, runner.Config{
+			Parallelism: *parallelism,
+			Timeout:     *timeout,
+			Output:      output,
+		})
+	}
 
 	writeSummary(output, results)
 	if task.HasCancelled(results) {
@@ -106,6 +133,54 @@ func runTasks(args []string, input io.Reader, output io.Writer) error {
 	}
 
 	return nil
+}
+
+func runCoordinator(args []string, output io.Writer) error {
+	fs := flag.NewFlagSet("coordinator", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	listenAddr := fs.String("listen", "127.0.0.1:9000", "coordinator TCP listen address")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w\n\n%s", err, usage)
+	}
+
+	listener, err := net.Listen("tcp", *listenAddr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	defer listener.Close()
+
+	fmt.Fprintf(output, "coordinator listening on %s\n", listener.Addr().String())
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	server := remote.NewCoordinatorServer(remote.Config{})
+	return server.Serve(ctx, listener)
+}
+
+func runWorker(args []string, output io.Writer) error {
+	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	coordinatorAddr := fs.String("coordinator", "", "coordinator TCP address")
+	workerID := fs.Int("id", 1, "worker ID")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w\n\n%s", err, usage)
+	}
+	if *coordinatorAddr == "" {
+		return errors.New("-coordinator is required")
+	}
+
+	fmt.Fprintf(output, "worker %d connecting to %s\n", *workerID, *coordinatorAddr)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return remote.RunWorker(ctx, remote.WorkerConfig{
+		CoordinatorAddr: *coordinatorAddr,
+		WorkerID:        *workerID,
+	})
 }
 
 func collectCommands(args []string, file string, input io.Reader) ([]string, error) {

@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/stevenstank/dispatch/internal/remote"
 	"github.com/stevenstank/dispatch/internal/runner"
 )
 
@@ -154,6 +158,51 @@ func TestRunTasksSucceedsAndWritesSummary(t *testing.T) {
 	}
 }
 
+func TestRunTasksCanSubmitToRemoteCoordinator(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell command in this test uses POSIX syntax")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	server := remote.NewCoordinatorServer(remote.Config{})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	go func() {
+		_ = server.Serve(ctx, listener)
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+	})
+
+	go func() {
+		_ = remote.RunWorker(ctx, remote.WorkerConfig{
+			CoordinatorAddr: listener.Addr().String(),
+			WorkerID:        1,
+		})
+	}()
+	waitForRemoteWorkers(t, server, 1)
+
+	var output bytes.Buffer
+	err = runTasks([]string{"-coordinator", listener.Addr().String(), "echo remote"}, strings.NewReader(""), &output)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+
+	got := output.String()
+	for _, want := range []string{
+		"[task 1] [stdout] remote",
+		"Summary: 1 succeeded, 0 failed, 0 cancelled",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected output to contain %q, got:\n%s", want, got)
+		}
+	}
+}
+
 func TestRunTasksReturnsFailedErrorForFailedCommand(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell command in this test uses POSIX syntax")
@@ -208,4 +257,18 @@ func TestExitCodeMapsErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func waitForRemoteWorkers(t *testing.T, server *remote.CoordinatorServer, want int) {
+	t.Helper()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if server.RegisteredWorkers() >= want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("timed out waiting for %d remote workers; got %d", want, server.RegisteredWorkers())
 }
